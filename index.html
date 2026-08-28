@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#050812">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="description" content="TAP WAR: Elemental Domination — solo, local and room-code multiplayer arcade battles.">
+  <title>TAP WAR: Elemental Domination</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="assets/icon-192.png">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <canvas id="stage" aria-label="TAP WAR battle arena"></canvas>
+  <div id="flash"></div>
+  <div id="vignette"></div>
+  <div id="nightmareLabel" aria-live="polite"></div>
+
+  <section id="menu" class="screen active" aria-label="Main menu">
+    <div class="menu-shell">
+      <header class="logo" aria-label="TAP WAR Elemental Domination">
+        <h1 class="title" data-text="TAP WAR">TAP WAR</h1>
+        <h2 class="subtitle">ELEMENTAL DOMINATION</h2>
+      </header>
+
+      <div id="menuHome" class="menu-view active">
+        <nav class="mode-list" aria-label="Game modes">
+          <button class="mode-btn primary" data-open="single">
+            <span class="mode-icon" aria-hidden="true">ϟ</span>
+            <span><b>SINGLE PLAYER</b><small>DUEL THE COMPUTER</small></span>
+          </button>
+          <button class="mode-btn" data-open="local">
+            <span class="mode-icon people" aria-hidden="true">Ⅱ</span>
+            <span><b>LOCAL DUEL</b><small>2 OR 4 PLAYERS · ONE DEVICE</small></span>
+          </button>
+          <button class="mode-btn remote" data-open="remote">
+            <span class="mode-icon globe" aria-hidden="true">◎</span>
+            <span><b>REMOTE PVP</b><small>CREATE OR JOIN BY CODE</small></span>
+          </button>
+        </nav>
+
+        <div class="utility-row">
+          <button class="utility-btn" data-open="settings"><span aria-hidden="true">⚙</span> SETTINGS</button>
+          <button id="btnHelp" class="utility-btn"><span aria-hidden="true">?</span> HOW TO PLAY</button>
+        </div>
+        <div id="menuMusicState" class="music-state"><span aria-hidden="true">♫</span> NEON CIRCUIT · MENU LOOP</div>
+      </div>
+
+      <div id="menuConfig" class="menu-view config-view" aria-live="polite">
+        <div class="config-head">
+          <button id="btnConfigBack" class="back-btn" aria-label="Back to main menu">‹</button>
+          <div><span id="configEyebrow">MODE SETUP</span><h3 id="configTitle">SINGLE PLAYER</h3></div>
+        </div>
+
+        <div id="singleConfig" class="config-panel">
+          <div class="label">AI INTELLIGENCE</div>
+          <div class="seg four" id="segAI">
+            <button class="opt" data-ai="rookie">ROOKIE</button>
+            <button class="opt active" data-ai="tactical">TACTICAL</button>
+            <button class="opt" data-ai="elite">ELITE</button>
+            <button class="opt danger" data-ai="nightmare">NIGHTMARE</button>
+          </div>
+          <p id="aiDescription" class="config-note">Reads the beat, varies tempo, and saves ultimates for useful moments.</p>
+          <div class="label">MATCH LENGTH</div>
+          <div class="seg" id="segSingleRounds">
+            <button class="opt active" data-rounds="1">SINGLE</button>
+            <button class="opt" data-rounds="2">BEST OF 3</button>
+          </div>
+          <button id="btnSinglePlay" class="cta">START SOLO DUEL</button>
+        </div>
+
+        <div id="localConfig" class="config-panel" hidden>
+          <div class="label">PLAYERS</div>
+          <div class="seg" id="segMode">
+            <button class="opt active" data-mode="2">2 PLAYERS</button>
+            <button class="opt" data-mode="4">4 PLAYERS</button>
+          </div>
+          <div class="label">MATCH LENGTH</div>
+          <div class="seg" id="segLocalRounds">
+            <button class="opt active" data-rounds="1">SINGLE</button>
+            <button class="opt" data-rounds="2">BEST OF 3</button>
+          </div>
+          <button id="btnLocalPlay" class="cta">START LOCAL DUEL</button>
+        </div>
+
+        <div id="remoteConfig" class="config-panel" hidden>
+          <div class="remote-actions">
+            <button id="btnCreateRoom" class="remote-action"><b>CREATE CODE</b><small>HOST THIS MATCH</small></button>
+            <span class="or">OR</span>
+            <label class="join-wrap">
+              <span>JOIN CODE</span>
+              <input id="remoteCode" type="text" maxlength="6" autocomplete="off" spellcheck="false" inputmode="text" placeholder="ABC123" aria-label="Room code">
+              <button id="btnJoinRoom">APPLY CODE</button>
+            </label>
+          </div>
+          <div id="roomCard" class="room-card" hidden>
+            <span>ROOM CODE</span>
+            <strong id="roomCodeDisplay">------</strong>
+            <button id="btnCopyRoom" class="copy-btn">COPY</button>
+            <p id="remoteStatus">Waiting for rival…</p>
+          </div>
+          <p class="config-note">Room-code play works between devices opening this game from the same running server.</p>
+          <button id="btnRemoteStart" class="cta" disabled>WAITING FOR RIVAL</button>
+          <button id="btnCancelRoom" class="linkbtn" hidden>CANCEL ROOM</button>
+        </div>
+
+        <div id="settingsConfig" class="config-panel" hidden>
+          <div class="label">AUDIO & EFFECTS</div>
+          <div class="toggles three">
+            <button class="tgl on" id="tglSound"><span class="dot"></span>SOUND</button>
+            <button class="tgl on" id="tglVibe"><span class="dot"></span>VIBRATE</button>
+            <button class="tgl on" id="tglBloom"><span class="dot"></span>BLOOM</button>
+          </div>
+          <div class="track-list">
+            <div><span>MENU MUSIC</span><b>NEON CIRCUIT</b></div>
+            <div><span>BATTLE MUSIC</span><b>MIDNIGHT AXLE</b></div>
+            <div><span>TAP SFX</span><b>NEW METALLIC PULSE</b></div>
+          </div>
+          <button id="btnInstall" class="cta ghost" hidden>INSTALL GAME</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="howto" class="screen" aria-label="How to play">
+    <div class="menu-inner help-inner">
+      <h2 class="panelTitle">HOW TO PLAY</h2>
+      <div class="panel scrollable">
+        <div class="rule"><b>TAP YOUR ZONE</b>Every tap pushes the frontline toward your rival. Stop tapping and your pressure fades.</div>
+        <div class="rule"><b>TAP ON THE BEAT</b>Time taps with the beat for a 1.5× hit. Consistency builds GROOVE and multiplies your power.</div>
+        <div class="rule"><b>HOLD BURST</b>Press and keep holding. The charge explodes automatically as soon as the bar is full; no release is needed. Lift, then tap and hold again to repeat.</div>
+        <div class="rule"><b>CLAIM ELEMENT CORES</b>Fire, ice, lightning and shield cores spawn in the centre. The fastest player claims them, and your three held cores define the next ultimate.</div>
+        <div class="rule"><b>FIRE YOUR ULTIMATE</b>When ULT is ready, tap its elemental emblem. Your zone changes to the ultimate colour while the effect is active.</div>
+        <div class="rule"><b>GAME MODES</b>Single Player has four AI intelligence levels. Local Duel supports 2 or 4 players on one device. Remote PVP links two devices using a room code.</div>
+        <div class="rule"><b>NIGHTMARE ESCALATION</b>At 1:00 the arena enters Nightmare. At 2:00 it shifts again into a more dramatic Abyss phase.</div>
+        <div class="rule four"><b>4 PLAYERS: SWIPE TO MARK</b>Swipe toward a rival to focus most of your pressure on them.</div>
+      </div>
+      <button id="btnCloseHelp" class="cta ghost">BACK</button>
+    </div>
+  </section>
+
+  <div id="countdown" class="overlay"><div><div id="roundLabel"></div><span id="countText">3</span></div></div>
+  <div id="announce" class="overlay"><span id="announceText"></span></div>
+
+  <div id="topbar" aria-label="Match status">
+    <button id="btnQuit" aria-label="Quit match">✕</button>
+    <div class="match-rail">
+      <div id="score"></div>
+      <span class="rail-line"></span>
+      <div id="clock">0:00</div>
+    </div>
+    <div id="netStatus" hidden>CONNECTED</div>
+  </div>
+
+  <section id="result" class="screen">
+    <div class="menu-inner">
+      <div id="winnerWrap"><div class="crown">▲</div><h1 id="winnerName">PLAYER 1</h1><h3 id="winnerTag">ELECTRIC DOMINATION</h3></div>
+      <div id="statTable"></div>
+      <div class="btnRow"><button id="btnAgain" class="cta">PLAY AGAIN</button><button id="btnMenu" class="cta ghost">MENU</button></div>
+    </div>
+  </section>
+
+  <div id="rotate"><div><div class="rot-icon">▯</div>ROTATE TO PORTRAIT</div></div>
+  <script src="game.js"></script>
+</body>
+</html>

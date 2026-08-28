@@ -1,0 +1,11 @@
+{
+  "name": "tap-war-elemental-domination",
+  "version": "3.0.0",
+  "private": true,
+  "description": "Offline-ready TAP WAR with solo AI, local duel and LAN room-code PVP.",
+  "scripts": {
+    "start": "node server.js",
+    "open": "node server.js --open",
+    "check": "node --check game.js && node --check server.js && node --check service-worker.js"
+  }
+}
