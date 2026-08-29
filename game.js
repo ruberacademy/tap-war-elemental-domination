@@ -118,10 +118,10 @@ const CFG = {
 };
 
 const AI_PROFILES = {
-  rookie:    { label: 'Rookie', reaction: 0.34, jitter: 0.20, burst: 2, beatSkill: 0.12, chargeChance: 0.04, ultDelay: 2.2 },
-  tactical:  { label: 'Tactical', reaction: 0.22, jitter: 0.10, burst: 3, beatSkill: 0.42, chargeChance: 0.10, ultDelay: 1.2 },
-  elite:     { label: 'Elite', reaction: 0.145, jitter: 0.055, burst: 4, beatSkill: 0.72, chargeChance: 0.16, ultDelay: 0.55 },
-  nightmare: { label: 'Nightmare', reaction: 0.095, jitter: 0.025, burst: 5, beatSkill: 0.92, chargeChance: 0.23, ultDelay: 0.20 }
+  rookie:    { label: 'Rookie', reaction: 0.25, jitter: 0.07, floor: 0.12, burst: 2, burstChance: 0.22, burstTempo: 0.58, beatSkill: 0.38, chargeChance: 0.08, chargeWindup: 0.80, chargePower: 1.00, ultDelay: 1.40, ultAggro: 0.05, power: 1.00, catchup: 0.88, mercy: 1.12, ramp: 0.00 },
+  tactical:  { label: 'Tactical', reaction: 0.13, jitter: 0.035, floor: 0.07, burst: 4, burstChance: 0.52, burstTempo: 0.42, beatSkill: 0.74, chargeChance: 0.18, chargeWindup: 0.62, chargePower: 1.12, ultDelay: 0.55, ultAggro: 0.16, power: 1.08, catchup: 0.78, mercy: 0.98, ramp: 0.05 },
+  elite:     { label: 'Elite', reaction: 0.085, jitter: 0.020, floor: 0.048, burst: 5, burstChance: 0.72, burstTempo: 0.34, beatSkill: 0.91, chargeChance: 0.28, chargeWindup: 0.46, chargePower: 1.25, ultDelay: 0.25, ultAggro: 0.30, power: 1.18, catchup: 0.70, mercy: 0.92, ramp: 0.10 },
+  nightmare: { label: 'Nightmare', reaction: 0.058, jitter: 0.012, floor: 0.034, burst: 7, burstChance: 0.90, burstTempo: 0.26, beatSkill: 0.985, chargeChance: 0.38, chargeWindup: 0.34, chargePower: 1.45, ultDelay: 0.08, ultAggro: 1.00, power: 1.34, catchup: 0.60, mercy: 0.82, ramp: 0.18 }
 };
 
 /* ======================================================================= */
@@ -800,6 +800,15 @@ class Player {
     this.reset(0.5);
   }
 
+  setElement(element) {
+    const dir = this.el.dir;
+    this.el = { ...element, dir };
+    this.baseRgb = element.rgb.slice();
+    this.baseHot = element.hot.slice();
+    this.rgb = this.baseRgb.slice();
+    this.hot = this.baseHot.slice();
+  }
+
   reset(territory) {
     this.rgb = this.baseRgb.slice();
     this.hot = this.baseHot.slice();
@@ -854,7 +863,7 @@ class Player {
     return 0;
   }
 
-  tap(onBeat) {
+  tap(onBeat, powerScale = 1) {
     this.taps++;
     if (onBeat) this.onBeatHits++;
     this.groove += ((onBeat ? 1 : 0) - this.groove) * CFG.GROOVE_RISE;
@@ -871,7 +880,7 @@ class Player {
     else { this.mult = 1; t = 0; }
     this.tier = t;
 
-    const power = this.powerFor(onBeat);
+    const power = this.powerFor(onBeat) * powerScale;
     const ready = this.strike(power);
     return { tierUp: t > before ? t : 0, ultReady: ready === -1, power };
   }
@@ -1831,55 +1840,171 @@ class Renderer {
 
 /* ======================================================================= */
 /* 12. ROOM-CODE NETWORKING                                                */
-/*    A tiny HTTP relay in server.js keeps the host authoritative. It uses */
-/*    no external service and works across devices on the same LAN.        */
+/*    PeerJS supplies internet-safe WebRTC signalling while match data     */
+/*    travels directly between both devices. The host stays authoritative. */
 /* ======================================================================= */
+const PEERJS_SOURCES = [
+  'https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js',
+  'https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js'
+];
+let peerJsLoader = null;
+
+function loadPeerJS() {
+  if (window.Peer) return Promise.resolve(window.Peer);
+  if (peerJsLoader) return peerJsLoader;
+  peerJsLoader = new Promise(async (resolve, reject) => {
+    for (const src of PEERJS_SOURCES) {
+      try {
+        await new Promise((ok, fail) => {
+          const script = document.createElement('script');
+          script.src = src; script.async = true; script.crossOrigin = 'anonymous';
+          script.onload = () => window.Peer ? ok() : fail(new Error('Peer library did not initialise'));
+          script.onerror = () => { script.remove(); fail(new Error('Peer library download failed')); };
+          document.head.appendChild(script);
+        });
+        resolve(window.Peer); return;
+      } catch (e) { /* try the fallback CDN */ }
+    }
+    peerJsLoader = null;
+    reject(new Error('Remote PVP could not reach the peer network'));
+  });
+  return peerJsLoader;
+}
+
+function makeRoomCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = '';
+  if (window.crypto && crypto.getRandomValues) {
+    const bytes = new Uint8Array(6); crypto.getRandomValues(bytes);
+    for (const b of bytes) code += chars[b % chars.length];
+  } else {
+    for (let i = 0; i < 6; i++) code += chars[(Math.random() * chars.length) | 0];
+  }
+  return code;
+}
+
+const peerRoomId = code => 'tap-war-' + code.trim().toLowerCase();
+
 class NetworkClient {
   constructor(game) {
     this.g = game;
     this.active = false;
     this.role = null;
     this.code = null;
-    this.token = null;
-    this.since = 0;
     this.peerReady = false;
-    this.controller = null;
+    this.peer = null;
+    this.conn = null;
+    this.closing = false;
   }
 
-  async create() { return this._open('/api/create', {}, 'host'); }
-  async join(code) { return this._open('/api/join', { code: code.trim().toUpperCase() }, 'guest'); }
-
-  async _open(path, body, role) {
-    this.close(false);
-    const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || 'Room server unavailable');
-    this.active = true; this.role = role; this.code = data.code; this.token = data.token; this.since = data.since || 0;
-    this.peerReady = role === 'guest';
-    this._poll();
-    return data;
-  }
-
-  async send(type, payload = {}) {
-    if (!this.active) return;
-    try {
-      await fetch('/api/event', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: this.code, token: this.token, type, payload }) });
-    } catch (e) { this.g.ui.setRemoteStatus('Connection interrupted', false); }
-  }
-
-  async _poll() {
-    if (!this.active) return;
-    this.controller = new AbortController();
-    try {
-      const r = await fetch(`/api/events?code=${encodeURIComponent(this.code)}&token=${encodeURIComponent(this.token)}&since=${this.since}`, { cache: 'no-store', signal: this.controller.signal });
-      if (!r.ok) throw new Error('Room closed');
-      const data = await r.json();
-      this.since = data.since || this.since;
-      for (const ev of data.events || []) this._handle(ev);
-    } catch (e) {
-      if (this.active && e.name !== 'AbortError') this.g.ui.setRemoteStatus('Reconnecting…', false);
+  async create() {
+    await loadPeerJS();
+    let lastError = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const code = makeRoomCode();
+      try { return await this._host(code); }
+      catch (e) {
+        lastError = e;
+        if (e.type !== 'unavailable-id') throw e;
+      }
     }
-    if (this.active) setTimeout(() => this._poll(), 110);
+    throw lastError || new Error('Could not create a unique room code');
+  }
+
+  async _host(code) {
+    this.close(false);
+    this.role = 'host'; this.code = code;
+    const peer = this.peer = new window.Peer(peerRoomId(code), { debug: 0 });
+    try { await this._waitForPeer(peer, 12000); }
+    catch (e) { this.close(false); throw e; }
+    this.active = true;
+    peer.on('connection', conn => {
+      if (this.conn && this.conn.open) { conn.close(); return; }
+      this._bindConnection(conn);
+    });
+    peer.on('error', e => this._onPeerError(e));
+    return { code };
+  }
+
+  async join(code) {
+    code = code.trim().toUpperCase();
+    if (!/^[A-HJ-NP-Z2-9]{6}$/.test(code)) throw new Error('Enter a valid 6-character room code');
+    await loadPeerJS();
+    this.close(false);
+    this.role = 'guest'; this.code = code;
+    const peer = this.peer = new window.Peer(undefined, { debug: 0 });
+    try {
+      await this._waitForPeer(peer, 12000);
+      this.active = true;
+      const conn = peer.connect(peerRoomId(code), { reliable: true, metadata: { game: 'tap-war', version: 1 } });
+      this._bindConnection(conn);
+      await this._waitForConnection(conn, peer, 15000);
+      this.peerReady = true;
+      return { code };
+    } catch (e) {
+      this.close(false);
+      if (e.type === 'peer-unavailable') throw new Error('Room not found · check the code and host connection');
+      throw e;
+    }
+  }
+
+  _waitForPeer(peer, timeout) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => finish(new Error('Peer network timed out')), timeout);
+      const finish = (error, value) => {
+        if (settled) return; settled = true; clearTimeout(timer);
+        if (error) reject(error); else resolve(value);
+      };
+      peer.on('open', id => finish(null, id));
+      peer.on('error', e => finish(e));
+    });
+  }
+
+  _waitForConnection(conn, peer, timeout) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => finish(new Error('Could not connect to that room')), timeout);
+      const finish = error => {
+        if (settled) return; settled = true; clearTimeout(timer);
+        if (error) reject(error); else resolve();
+      };
+      if (conn.open) { finish(); return; }
+      conn.on('open', () => finish());
+      conn.on('error', e => finish(e));
+      peer.on('error', e => finish(e));
+    });
+  }
+
+  _bindConnection(conn) {
+    this.conn = conn;
+    conn.on('open', () => {
+      this.peerReady = true;
+      this.g.ui.setRemoteStatus(this.role === 'host' ? 'Rival connected · ready to start' : 'Connected · waiting for host', true);
+    });
+    conn.on('data', data => {
+      if (data && typeof data === 'object' && typeof data.type === 'string') this._handle(data);
+    });
+    conn.on('close', () => this._connectionLost());
+    conn.on('error', () => this._connectionLost());
+  }
+
+  _connectionLost() {
+    if (this.closing || !this.active) return;
+    this.peerReady = false; this.conn = null;
+    if (this.g.state === 'menu') this.g.ui.setRemoteStatus('Rival disconnected · room remains open', false);
+    else this._handle({ type: 'quit', payload: {} });
+  }
+
+  _onPeerError(error) {
+    if (!this.active || this.closing) return;
+    if (error && error.type === 'network') this.g.ui.setRemoteStatus('Peer network interrupted · reconnecting…', this.peerReady);
+  }
+
+  send(type, payload = {}) {
+    if (!this.active || !this.conn || !this.conn.open) return false;
+    try { this.conn.send({ type, payload, sentAt: Date.now() }); return true; }
+    catch (e) { this.g.ui.setRemoteStatus('Connection interrupted', false); return false; }
   }
 
   _handle(ev) {
@@ -1894,8 +2019,12 @@ class NetworkClient {
       return;
     }
     if (ev.type === 'start' && this.role === 'guest') { this.g.beginRemoteGuest(); return; }
-    if (ev.type === 'tap' && this.role === 'host') { this.g._performTap(1, ev.payload.x, ev.payload.y); return; }
-    if (ev.type === 'charge' && this.role === 'host') { this.g._performCharge(1, ev.payload.x, ev.payload.y, 1); return; }
+    if (ev.type === 'tap' && this.role === 'host') {
+      const point = this.g.remotePoint(ev.payload); this.g._performTap(1, point.x, point.y); return;
+    }
+    if (ev.type === 'charge' && this.role === 'host') {
+      const point = this.g.remotePoint(ev.payload); this.g._performCharge(1, point.x, point.y, 1); return;
+    }
     if (ev.type === 'snapshot' && this.role === 'guest') { this.g.applyRemoteSnapshot(ev.payload); return; }
     if (ev.type === 'round-win' && this.role === 'guest') { this.g.remoteRoundWon(ev.payload); return; }
     if (ev.type === 'announce') this.g.ui.announce(ev.payload.text, ev.payload.color);
@@ -1910,10 +2039,13 @@ class NetworkClient {
   }
 
   close(notify = true) {
+    this.closing = true;
     if (notify && this.active) this.send('quit');
+    try { if (this.conn) this.conn.close(); } catch (e) { }
+    try { if (this.peer) this.peer.destroy(); } catch (e) { }
     this.active = false; this.peerReady = false;
-    if (this.controller) this.controller.abort();
-    this.controller = null;
+    this.conn = null; this.peer = null; this.role = null; this.code = null;
+    this.closing = false;
   }
 }
 
@@ -1956,13 +2088,14 @@ class UI {
     seg('segAI', 'ai', v => {
       g.aiLevel = v;
       const copy = {
-        rookie: 'Slow reactions, loose rhythm and very few charge attacks.',
-        tactical: 'Reads the beat, varies tempo, and saves ultimates for useful moments.',
-        elite: 'Fast pressure, strong beat accuracy and deliberate ultimate timing.',
-        nightmare: 'Relentless adaptive pressure, precise rhythm and aggressive Hold Bursts.'
+        rookie: 'A sharp warm-up rival with steady reactions and occasional burst attacks.',
+        tactical: 'Fast, rhythm-aware pressure with smart bursts, charges and decisive ultimates.',
+        elite: 'High-speed adaptive pressure, near-perfect rhythm and ruthless comeback reads.',
+        nightmare: 'Extreme tap speed, perfect beat hunting and relentless finishing pressure.'
       };
       document.getElementById('aiDescription').textContent = copy[v];
     });
+    seg('segPlayerColor', 'color', v => { g.playerColor = v; });
     seg('segSingleRounds', 'rounds', v => { g.roundsToWin = +v; });
     seg('segLocalRounds', 'rounds', v => { g.roundsToWin = +v; });
 
@@ -2000,6 +2133,7 @@ class UI {
     document.getElementById('btnCreateRoom').addEventListener('click', async () => {
       try {
         g.playMode = 'remote'; g.mode = 2;
+        this.setRemoteStatus('Opening secure peer network…', false);
         const room = await g.net.create();
         this.showRoom(room.code, 'host');
       } catch (e) { this.setRemoteStatus(e.message, false); }
@@ -2009,6 +2143,7 @@ class UI {
       if (code.trim().length !== 6) { this.setRemoteStatus('Enter the 6-character room code', false); return; }
       try {
         g.playMode = 'remote'; g.mode = 2;
+        this.setRemoteStatus('Finding rival over the internet…', false);
         const room = await g.net.join(code);
         this.showRoom(room.code, 'guest');
         this.setRemoteStatus('Connected · waiting for host', false);
@@ -2121,10 +2256,11 @@ class UI {
     let html = `<div class="statHead"><span>BATTLE REPORT</span><span>${duration.toFixed(1)}s${rounds > 1 ? ' · ' + rounds + ' ROUNDS' : ''}</span></div>`;
     for (const p of players) {
       const acc = p.taps ? Math.round((p.onBeatHits / p.taps) * 100) : 0;
+      const statLabel = this.g.playMode === 'single' ? p.name : `P${p.seat + 1}`;
       html += `
       <div class="statRow">
         <div class="statChip" style="color:rgb(${p.rgb.join(',')})"></div>
-        <div class="statName">P${p.seat + 1}${p.wins ? ' <b>' + p.wins + '</b>' : ''}</div>
+        <div class="statName">${statLabel}${p.wins ? ' <b>' + p.wins + '</b>' : ''}</div>
         <div class="statNums">
           <div><b>${p.taps}</b><span>TAPS</span></div>
           <div><b>×${p.maxCombo}</b><span>COMBO</span></div>
@@ -2227,6 +2363,9 @@ class Game {
     this.difficulty = 'casual';
     this.playMode = 'local';
     this.aiLevel = 'tactical';
+    this.humanSeat = 1;
+    this.aiSeat = 0;
+    this.playerColor = 'red';
     this.roundsToWin = 1;
     this.round = 1;
     this.state = 'menu';
@@ -2248,7 +2387,7 @@ class Game {
     this.elapsed = 0; this.matchTime = 0;
     this.beatPhase = 0;
     this.heartTimer = 0; this.shakeTimer = 0;
-    this.aiTimer = 0; this.aiCharge = 0; this.aiUltTimer = 0;
+    this.aiTimer = 0; this.aiCharge = 0; this.aiUltTimer = 0; this.aiBurstLeft = 0;
     this.remoteSnapshotTimer = 0;
     this.acc = 0; this.last = performance.now();
 
@@ -2282,6 +2421,18 @@ class Game {
     const n = this.playMode === 'local' && this.mode === 4 ? 4 : 2;
     this.mode = n;
     this.active = this.players.slice(0, n);
+    for (const p of this.players) {
+      p.setElement(ELEMENTS[p.seat]);
+      p.name = 'PLAYER ' + (p.seat + 1);
+    }
+    if (this.playMode === 'single') {
+      const blue = ELEMENTS.find(e => e.key === 'blue');
+      const red = ELEMENTS.find(e => e.key === 'red');
+      this.players[this.humanSeat].setElement(this.playerColor === 'blue' ? blue : red);
+      this.players[this.aiSeat].setElement(this.playerColor === 'blue' ? red : blue);
+      this.players[this.humanSeat].name = 'PLAYER 1';
+      this.players[this.aiSeat].name = 'COMPUTER';
+    }
     for (const p of this.active) { p.wins = 0; p.reset(1 / n); }
     this.round = 1;
     this.matchTime = 0;
@@ -2305,7 +2456,7 @@ class Game {
     this.ps.clear(); this.fx.reset(); this.input.clear();
     this.phase = 0; this.timePhase = 0; this.intensity = 0; this.elapsed = 0;
     this.heartTimer = 0; this.shakeTimer = 0; this._sd = false;
-    this.aiTimer = 0; this.aiCharge = 0; this.aiUltTimer = 0;
+    this.aiTimer = 0; this.aiCharge = 0; this.aiUltTimer = 0; this.aiBurstLeft = 0;
     this.remoteSnapshotTimer = 0;
     this.winner = null;
     document.body.classList.remove('phase3', 'nightmare1', 'nightmare2');
@@ -2354,16 +2505,29 @@ class Game {
     this._startRound(null);
   }
 
+  remotePoint(payload = {}) {
+    if (Number.isFinite(payload.u) && Number.isFinite(payload.v)) {
+      return {
+        x: clamp(payload.u, 0, 1) * this.renderer.W,
+        y: clamp(payload.v, 0, 1) * this.renderer.H
+      };
+    }
+    return {
+      x: Number.isFinite(payload.x) ? payload.x : this.renderer.W * 0.5,
+      y: Number.isFinite(payload.y) ? payload.y : this.renderer.H * 0.75
+    };
+  }
+
   /* ---- input handling ------------------------------------------------ */
   onPointerDown(x, y) {
     const i = this.arena.hitTest(x, y, this.mode);
     if (i < 0 || i >= this.active.length) return -1;
-    if (this.playMode === 'single' && i !== 0) return -1;
+    if (this.playMode === 'single' && i !== this.humanSeat) return -1;
     if (this.playMode === 'remote') {
       const allowed = this.net.role === 'host' ? 0 : 1;
       if (i !== allowed) return -1;
       if (this.net.role === 'guest') {
-        this.net.send('tap', { x, y });
+        this.net.send('tap', { u: x / this.renderer.W, v: y / this.renderer.H });
         this.audio.tap(i, this.players[i].mult, false);
         this.ps.tapSpark(x, y, this.players[i].rgb, this.players[i].hot, 1, false);
         return i;
@@ -2372,7 +2536,7 @@ class Game {
     return this._performTap(i, x, y);
   }
 
-  _performTap(i, x, y) {
+  _performTap(i, x, y, powerScale = 1) {
     if (i < 0 || i >= this.active.length || this.state !== 'play') return -1;
     const p = this.players[i];
 
@@ -2387,7 +2551,7 @@ class Game {
 
     const err = this.audio.beatError();
     const onBeat = err <= this.beatWindow;
-    const r = p.tap(onBeat);
+    const r = p.tap(onBeat, powerScale);
 
     this.audio.tap(i, p.mult, onBeat);
     this.ps.tapSpark(x, y, p.rgb, p.hot, p.mult + (p.lastStand > 0 ? 3 : 0), onBeat);
@@ -2436,7 +2600,7 @@ class Game {
   onHoldFull(ptr) {
     if (ptr.seat < 0 || this.state !== 'play') return;
     if (this.playMode === 'remote' && this.net.role === 'guest') {
-      this.net.send('charge', { x: ptr.x, y: ptr.y });
+      this.net.send('charge', { u: ptr.x / this.renderer.W, v: ptr.y / this.renderer.H });
       this.audio.charge(1);
       this.ps.explode(ptr.x, ptr.y, this.players[ptr.seat].rgb, this.players[ptr.seat].hot, 1.25);
       return;
@@ -2444,11 +2608,11 @@ class Game {
     this._performCharge(ptr.seat, ptr.x, ptr.y, 1);
   }
 
-  _performCharge(seat, x, y, f = 1) {
+  _performCharge(seat, x, y, f = 1, powerScale = 1) {
     if (seat < 0 || seat >= this.active.length || this.state !== 'play') return;
     const p = this.players[seat];
     const onBeat = this.audio.beatError() <= this.beatWindow;
-    let power = (CFG.CHARGE_BASE + f * CFG.CHARGE_GAIN) * (1 + p.groove * CFG.GROOVE_BONUS);
+    let power = (CFG.CHARGE_BASE + f * CFG.CHARGE_GAIN) * (1 + p.groove * CFG.GROOVE_BONUS) * powerScale;
     if (p.fire > 0) power *= 1.7;
     if (p.lastStand > 0) power *= CFG.LAST_STAND_POWER;
     if (onBeat) power *= 2;
@@ -2464,37 +2628,51 @@ class Game {
   _updateAI(dt) {
     if (this.playMode !== 'single' || this.state !== 'play') return;
     const profile = AI_PROFILES[this.aiLevel] || AI_PROFILES.tactical;
-    const ai = this.players[1], human = this.players[0], z = this.arena.zones[1];
+    const ai = this.players[this.aiSeat], human = this.players[this.humanSeat], z = this.arena.zones[this.aiSeat];
     if (!z) return;
 
     if (this.aiCharge > 0) {
       this.aiCharge -= dt;
-      if (this.aiCharge <= 0) this._performCharge(1, z.x + z.w * 0.5, z.y + z.h * 0.55, 1);
+      if (this.aiCharge <= 0) this._performCharge(this.aiSeat, z.x + z.w * 0.5, z.y + z.h * 0.55, 1, profile.chargePower);
     }
 
     if (ai.ultReady) {
       this.aiUltTimer += dt;
-      const tacticalMoment = ai.territory < 0.47 || human.pressure > ai.pressure || this.aiLevel === 'nightmare';
+      const tacticalMoment = ai.territory < 0.54 || human.pressure > ai.pressure * 0.88 || Math.random() < profile.ultAggro * dt || this.aiLevel === 'nightmare';
       if (this.aiUltTimer >= profile.ultDelay && tacticalMoment) {
-        this._fireUlt(ai, this.arena.orbPos(1, 2));
+        this._fireUlt(ai, this.arena.orbPos(this.aiSeat, 2));
         this.aiUltTimer = 0;
       }
     } else this.aiUltTimer = 0;
 
     this.aiTimer -= dt;
     if (this.aiTimer > 0 || this.aiCharge > 0) return;
-    const adaptive = ai.territory < 0.40 ? 0.80 : ai.territory > 0.64 ? 1.18 : 1;
-    this.aiTimer = Math.max(0.055, profile.reaction * adaptive + rand(-profile.jitter, profile.jitter));
+    const adaptive = ai.territory < 0.43 ? profile.catchup : ai.territory > 0.60 ? profile.mercy : 1;
+    const ramp = 1 - Math.min(profile.ramp, (this.elapsed / 90) * profile.ramp);
+    this.aiTimer = Math.max(profile.floor, profile.reaction * adaptive * ramp + rand(-profile.jitter, profile.jitter));
 
-    // Smarter profiles wait a fraction of a beat instead of blindly tapping.
+    // Strong profiles rapidly sample the beat instead of wasting an off-beat hit.
     if (this.audio.beatError() > this.beatWindow * 1.3 && Math.random() < profile.beatSkill) {
-      this.aiTimer = Math.min(this.aiTimer, 0.035);
+      this.aiTimer = Math.min(this.aiTimer, profile.floor);
       return;
     }
 
     const x = z.x + z.w * rand(0.30, 0.70), y = z.y + z.h * rand(0.24, 0.76);
-    this._performTap(1, x, y);
-    if (Math.random() < profile.chargeChance * (ai.territory < 0.48 ? 1.5 : 1)) this.aiCharge = CFG.CHARGE_MAX;
+    this._performTap(this.aiSeat, x, y, profile.power);
+
+    if (this.aiBurstLeft > 0) {
+      this.aiBurstLeft--;
+      this.aiTimer = Math.max(profile.floor, profile.reaction * profile.burstTempo + rand(-profile.jitter * 0.35, profile.jitter * 0.35));
+    } else if (Math.random() < profile.burstChance) {
+      this.aiBurstLeft = profile.burst - 1;
+      this.aiTimer = Math.max(profile.floor, profile.reaction * profile.burstTempo);
+    }
+
+    const comebackCharge = ai.territory < 0.48 ? 1.55 : human.groove > ai.groove ? 1.25 : 1;
+    if (Math.random() < profile.chargeChance * comebackCharge) {
+      this.aiCharge = CFG.CHARGE_MAX * profile.chargeWindup;
+      this.aiBurstLeft = 0;
+    }
   }
 
   /* Which rival sits in the direction of a swipe, from this seat's view. */
